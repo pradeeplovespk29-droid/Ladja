@@ -1,0 +1,105 @@
+name: Media 3 Pro Android CI/CD
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "**" ]
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: "Attempt signed/unsigned release APK build"
+        required: false
+        default: "true"
+        type: boolean
+
+env:
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Xmx2048m"
+
+jobs:
+  build-and-test:
+    name: Build, Test & Lint (Android Mobile & TV)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 35
+          build-tools: "35.0.0"
+          cmdline-tools: "11.0"
+
+      - name: Cache Gradle packages and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Validate Gradle wrapper and project structure
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --version
+          ./gradlew tasks --all > /dev/null
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Run Android Lint
+        run: ./gradlew lintDebug --stacktrace
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Build Release APK (when signing config or release flag is present)
+        id: release_build
+        run: |
+          if [ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" ] && [ -n "${{ secrets.RELEASE_STORE_PASSWORD }}" ] && [ -n "${{ secrets.RELEASE_KEY_ALIAS }}" ] && [ -n "${{ secrets.RELEASE_KEY_PASSWORD }}" ]; then
+            echo "Signing secrets detected; decoding keystore and building signed Release APK."
+            echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > release-keystore.jks
+            export RELEASE_STORE_FILE="$(pwd)/release-keystore.jks"
+            export RELEASE_STORE_PASSWORD="${{ secrets.RELEASE_STORE_PASSWORD }}"
+            export RELEASE_KEY_ALIAS="${{ secrets.RELEASE_KEY_ALIAS }}"
+            export RELEASE_KEY_PASSWORD="${{ secrets.RELEASE_KEY_PASSWORD }}"
+            ./gradlew assembleRelease --stacktrace
+            rm -f release-keystore.jks
+          else
+            echo "No signing secrets configured; building unsigned Release APK artifact."
+            ./gradlew assembleRelease --stacktrace
+          fi
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: media3-pro-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: media3-pro-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
+
+      - name: Upload Lint & Test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: media3-pro-reports
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
